@@ -33,6 +33,18 @@ TEST(ScanTest, ParsesFloatWithPercentFFormat) {
     EXPECT_DOUBLE_EQ(std::get<0>(res->values), 3.14);
 }
 
+TEST(ScanTest, ParsesConstInt) {
+    auto res = stdx::scan<const int>("42", "{}");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(std::get<0>(res->values), 42);
+}
+
+TEST(ScanTest, ParsesVolatileInt) {
+    auto res = stdx::scan<volatile int>("7", "{}");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(static_cast<int>(std::get<0>(res->values)), 7);
+}
+
 TEST(ScanTest, FailsWhenLiteralTextDoesNotMatch) {
     auto res = stdx::scan<int>("a=1", "b={}");
     ASSERT_FALSE(res);

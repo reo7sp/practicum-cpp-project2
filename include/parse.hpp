@@ -95,7 +95,7 @@ concept CanFmtNum = can_fmt_u_v<T> || can_fmt_d_v<T> || can_fmt_f_v<T>;
 
 template <CanFmtNum T>
 constexpr std::expected<T, scan_error> parse_value_number(std::string_view input) {
-    T num;
+    std::remove_cv_t<T> num{};
     auto [ptr, ec] = std::from_chars(input.data(), input.data() + input.size(), num);
     if (ec != std::errc{})
         return std::unexpected(scan_error{"input not number"});
@@ -142,29 +142,20 @@ constexpr std::expected<T, scan_error> parse_value_with_format(std::string_view 
     return std::unexpected(scan_error{"type parse not implemented"});
 }
 
-template <typename T, std::size_t I, typename Tuple>
-constexpr std::expected<void, scan_error> parse_value_and_set(Tuple& tup, const std::vector<std::string_view>& inputs,
-                                                              const std::vector<std::string_view>& fmts) {
-    auto res = parse_value_with_format<T>(inputs[I], fmts[I]);
-    if (!res)
-        return std::unexpected(res.error());
-
-    std::get<I>(tup) = std::move(*res);
-
-    return {};
-}
-
 template <typename... Ts, std::size_t... Is>
 constexpr std::expected<scan_result<Ts...>, scan_error> fold_parse_values(const std::vector<std::string_view>& inputs,
                                                                           const std::vector<std::string_view>& formats,
                                                                           std::index_sequence<Is...>) {
-    std::tuple<Ts...> tup;
-    std::expected<void, scan_error> st{};
-    ((st = st ? parse_value_and_set<Ts, Is>(tup, inputs, formats) : st), ...);
-    if (!st)
-        return std::unexpected(st.error());
+    auto parsed = std::tuple<std::expected<Ts, scan_error>...>{parse_value_with_format<Ts>(inputs[Is], formats[Is])...};
 
-    return scan_result<Ts...>{std::move(tup)};
+    scan_error err{};
+    bool ok = ((std::get<Is>(parsed) ? true : (err = std::get<Is>(parsed).error(), false)) && ...);
+    if (!ok)
+        return std::unexpected(err);
+
+    auto res = scan_result<Ts...>{std::tuple<Ts...>{std::move(*std::get<Is>(parsed))...}};
+
+    return res;
 }
 
 }  // namespace stdx::details
