@@ -1,8 +1,10 @@
 #pragma once
 
+#include <charconv>
 #include <expected>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -10,17 +12,9 @@
 
 namespace stdx::details {
 
-// здесь ваш код
-
-// Функция для парсинга значения с учетом спецификатора формата
-template <typename T>
-std::expected<T, scan_error> parse_value_with_format(std::string_view input, std::string_view fmt) {
-    // здесь ваш код
-}
-
 // Функция для проверки корректности входных данных и выделения из обеих строк интересующих данных для парсинга
 template <typename... Ts>
-std::expected<std::pair<std::vector<std::string_view>, std::vector<std::string_view>>, scan_error>
+constexpr std::expected<std::pair<std::vector<std::string_view>, std::vector<std::string_view>>, scan_error>
 parse_sources(std::string_view input, std::string_view format) {
     std::vector<std::string_view> format_parts;  // Части формата между {}
     std::vector<std::string_view> input_parts;
@@ -67,7 +61,101 @@ parse_sources(std::string_view input, std::string_view format) {
     } else {
         input_parts.emplace_back(input);
     }
+
     return std::pair{format_parts, input_parts};
 }
 
-} // namespace stdx::details
+template <class T>
+using base_t = std::remove_cv_t<T>;
+
+template <class T>
+inline constexpr bool can_fmt_u_v = std::is_same_v<uint8_t, base_t<T>> || std::is_same_v<uint16_t, base_t<T>> ||
+                                    std::is_same_v<uint32_t, base_t<T>> || std::is_same_v<uint64_t, base_t<T>>;
+
+template <class T>
+inline constexpr bool can_fmt_d_v =
+    std::is_same_v<int8_t, base_t<T>> || std::is_same_v<int16_t, base_t<T>> || std::is_same_v<int32_t, base_t<T>> ||
+    std::is_same_v<int64_t, base_t<T>> || can_fmt_u_v<T>;
+
+template <class T>
+inline constexpr bool can_fmt_f_v = std::is_same_v<float, base_t<T>> || std::is_same_v<double, base_t<T>>;
+
+template <class T>
+inline constexpr bool can_fmt_s_v =
+    std::is_same_v<std::string_view, base_t<T>> || std::is_same_v<std::string, base_t<T>>;
+
+template <class T>
+inline constexpr bool can_fmt_v = can_fmt_u_v<T> || can_fmt_d_v<T> || can_fmt_f_v<T> || can_fmt_s_v<T>;
+
+template <class T>
+concept CanFmt = can_fmt_v<T>;
+
+template <class T>
+concept CanFmtNum = can_fmt_u_v<T> || can_fmt_d_v<T> || can_fmt_f_v<T>;
+
+template <CanFmtNum T>
+constexpr std::expected<T, scan_error> parse_value_number(std::string_view input) {
+    std::remove_cv_t<T> num{};
+    auto [ptr, ec] = std::from_chars(input.data(), input.data() + input.size(), num);
+    if (ec != std::errc{})
+        return std::unexpected(scan_error{"input not number"});
+
+    return num;
+}
+
+template <class T>
+concept CanFmtStr = can_fmt_s_v<T>;
+
+template <CanFmtStr T>
+constexpr std::expected<T, scan_error> parse_value_string(std::string_view input) {
+    return T{input};
+}
+
+// Функция для парсинга значения с учетом спецификатора формата
+template <CanFmt T>
+constexpr std::expected<T, scan_error> parse_value_with_format(std::string_view input, std::string_view fmt) {
+    if constexpr (can_fmt_u_v<T>) {
+        if (fmt == "" || fmt == "%u")
+            return parse_value_number<T>(input);
+    }
+    if constexpr (can_fmt_d_v<T>) {
+        if (fmt == "" || fmt == "%d")
+            return parse_value_number<T>(input);
+    }
+    if constexpr (can_fmt_f_v<T>) {
+        if (fmt == "" || fmt == "%f")
+            return parse_value_number<T>(input);
+    }
+    if constexpr (can_fmt_s_v<T>) {
+        if (fmt == "" || fmt == "%s")
+            return parse_value_string<T>(input);
+    }
+
+    return std::unexpected(scan_error{"fmt not match to type"});
+}
+
+template <class T>
+concept NotCanFmt = !can_fmt_v<T>;
+
+template <NotCanFmt T>
+constexpr std::expected<T, scan_error> parse_value_with_format(std::string_view input, std::string_view fmt) {
+    return std::unexpected(scan_error{"type parse not implemented"});
+}
+
+template <typename... Ts, std::size_t... Is>
+constexpr std::expected<scan_result<Ts...>, scan_error> fold_parse_values(const std::vector<std::string_view>& inputs,
+                                                                          const std::vector<std::string_view>& formats,
+                                                                          std::index_sequence<Is...>) {
+    auto parsed = std::tuple<std::expected<Ts, scan_error>...>{parse_value_with_format<Ts>(inputs[Is], formats[Is])...};
+
+    scan_error err{};
+    bool ok = ((std::get<Is>(parsed) ? true : (err = std::get<Is>(parsed).error(), false)) && ...);
+    if (!ok)
+        return std::unexpected(err);
+
+    auto res = scan_result<Ts...>{std::tuple<Ts...>{std::move(*std::get<Is>(parsed))...}};
+
+    return res;
+}
+
+}  // namespace stdx::details
